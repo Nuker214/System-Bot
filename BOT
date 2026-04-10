@@ -1,0 +1,1284 @@
+# commands/admin.py
+import discord
+from discord.ext import commands
+import asyncio
+import random
+import string
+from utils import send_log, wait_and_log, safe_execute
+
+# Helper function to generate random strings for names
+def generate_random_string(length=10):
+    characters = string.ascii_letters + string.digits
+    return ''.join(random.choice(characters) for i in range(length))
+
+# Helper function to generate random color
+def generate_random_color():
+    return discord.Color(random.randint(0, 0xFFFFFF))
+
+class AdminCommands(commands.Cog):
+    def __init__(self, bot):
+        self.bot = bot
+        self.spamming = False # Flag to control spam commands
+
+    @commands.command(name="help")
+    async def help_command(self, ctx):
+        await send_log(f"'{ctx.prefix}help' command executed by {ctx.author}", "info")
+        # Basic help message, can be expanded significantly
+        embed = discord.Embed(
+            title="Bot Commands",
+            description=f"Here is a list of available commands. My prefix is `{self.bot.command_prefix}`.",
+            color=generate_random_color()
+        )
+        embed.add_field(name="General", value="`.help` - Shows this message.", inline=False)
+        embed.add_field(name="Server Info", value="`.serverinfo` - Displays detailed server information.", inline=False)
+        embed.add_field(name="Server Manipulation", value="Many commands are available for server manipulation (use with caution!).", inline=False)
+        embed.add_field(name="Utilities", value="`.listservers` - Lists servers the bot is in.\n`.connectionstatus` - Checks connection status.\n`.stop` - Stops the bot.\n`.quit` - Shuts down the bot.", inline=False)
+        # You would add more commands here as you build them out
+        await ctx.send(embed=embed)
+
+    @commands.command(name="serverinfo")
+    async def server_info(self, ctx):
+        await send_log(f"'{ctx.prefix}serverinfo' command executed by {ctx.author}", "info")
+        guild = ctx.guild
+        embed = discord.Embed(
+            title=f"Server Information: {guild.name}",
+            description="Here's some information about this server.",
+            color=generate_random_color()
+        )
+
+        # Server details
+        embed.add_field(name="Server Name", value=guild.name, inline=True)
+        embed.add_field(name="Server ID", value=guild.id, inline=True)
+        embed.add_field(name="Owner", value=guild.owner, inline=True)
+        embed.add_field(name="Region", value=str(guild.region), inline=True)
+        embed.add_field(name="Created At", value=guild.created_at.strftime("%Y-%m-%d %H:%M:%S"), inline=True)
+
+        # Member counts
+        member_count = guild.member_count
+        online_members = len([m for m in guild.members if m.status == discord.Status.online])
+        bots_count = len([m for m in guild.members if m.bot])
+        human_members = member_count - bots_count
+        embed.add_field(name="Member Count", value=f"{member_count} (Humans: {human_members}, Bots: {bots_count})", inline=False)
+        embed.add_field(name="Online Members", value=f"{online_members}", inline=True)
+
+        # Channel counts
+        text_channels = len(guild.text_channels)
+        voice_channels = len(guild.voice_channels)
+        categories = len(guild.categories)
+        embed.add_field(name="Channel Counts", value=f"Text: {text_channels}, Voice: {voice_channels}, Categories: {categories}", inline=False)
+
+        # Role and Emoji counts
+        roles_count = len(guild.roles)
+        emojis_count = len(guild.emojis)
+        embed.add_field(name="Roles", value=f"{roles_count}", inline=True)
+        embed.add_field(name="Emojis", value=f"{emojis_count}", inline=True)
+
+        # Server features
+        features = ", ".join(guild.features) if guild.features else "None"
+        embed.add_field(name="Features", value=features, inline=False)
+
+        # Server icon (if available)
+        if guild.icon:
+            embed.set_thumbnail(url=guild.icon.url)
+
+        await ctx.send(embed=embed)
+
+    # --- Spam Commands ---
+    # These commands are destructive and should be used with extreme caution.
+    # They are implemented with delays to avoid immediate rate limiting.
+
+    async def spam_roles_make(self, ctx, count=50):
+        if not self.spamming: return
+        for _ in range(count):
+            try:
+                await ctx.guild.create_role(name=generate_random_string(8))
+                await send_log(f"Created role for {ctx.guild.name}", "info")
+            except discord.Forbidden:
+                await send_log("Bot lacks permissions to create roles.", "error")
+                break
+            except discord.HTTPException as e:
+                await send_log(f"Failed to create role: {e}", "error")
+                break
+            await asyncio.sleep(1) # Delay to avoid rate limits
+
+    @commands.command(name="rolesmake")
+    async def rolesmake(self, ctx, count: int = 50):
+        await send_log(f"'{ctx.prefix}rolesmake' command executed by {ctx.author} (count: {count})", "info")
+        if not self.spamming:
+            self.spamming = True
+            await self.spam_roles_make(ctx, count)
+            self.spamming = False
+        else:
+            await ctx.send("Spamming is already in progress.")
+
+    async def spam_roles_delete(self, ctx):
+        if not self.spamming: return
+        await send_log(f"Starting role deletion spam in {ctx.guild.name}...", "warning")
+        for role in ctx.guild.roles:
+            if role.is_default(): # Don't delete the @everyone role
+                continue
+            if not self.spamming: break
+            await safe_execute(role.delete)
+            await send_log(f"Deleted role: {role.name}", "info")
+            await asyncio.sleep(0.5) # Small delay
+        await send_log(f"Finished role deletion spam in {ctx.guild.name}.", "warning")
+
+    @commands.command(name="rolesdelete")
+    async def rolesdelete(self, ctx):
+        await send_log(f"'{ctx.prefix}rolesdelete' command executed by {ctx.author}", "info")
+        if not self.spamming:
+            self.spamming = True
+            await self.spam_roles_delete(ctx)
+            self.spamming = False
+        else:
+            await ctx.send("Spamming is already in progress.")
+
+    async def spam_channels_delete(self, ctx, channel_type=None):
+        if not self.spamming: return
+        await send_log(f"Starting channel deletion spam in {ctx.guild.name}...", "warning")
+        channels_to_delete = []
+        if channel_type == "voice":
+            channels_to_delete = ctx.guild.voice_channels
+        elif channel_type == "category":
+            # Deleting channels within categories first is safer
+            for category in ctx.guild.categories:
+                if not self.spamming: break
+                for channel in category.channels:
+                    if not self.spamming: break
+                    await safe_execute(channel.delete)
+                    await send_log(f"Deleted channel: {channel.name}", "info")
+                    await asyncio.sleep(0.5)
+            # Then delete categories themselves
+            for category in ctx.guild.categories:
+                 if not self.spamming: break
+                 await safe_execute(category.delete)
+                 await send_log(f"Deleted category: {category.name}", "info")
+                 await asyncio.sleep(0.5)
+        else: # Default to all channels (text and voice)
+            channels_to_delete.extend(ctx.guild.text_channels)
+            channels_to_delete.extend(ctx.guild.voice_channels)
+
+        if channel_type != "category": # Avoid double deletion if category was handled
+            for channel in channels_to_delete:
+                if not self.spamming: break
+                await safe_execute(channel.delete)
+                await send_log(f"Deleted channel: {channel.name}", "info")
+                await asyncio.sleep(0.5)
+        await send_log(f"Finished channel deletion spam in {ctx.guild.name}.", "warning")
+
+    @commands.command(name="channelsdelete")
+    async def channelsdelete(self, ctx):
+        await send_log(f"'{ctx.prefix}channelsdelete' command executed by {ctx.author}", "info")
+        if not self.spamming:
+            self.spamming = True
+            await self.spam_channels_delete(ctx)
+            self.spamming = False
+        else:
+            await ctx.send("Spamming is already in progress.")
+
+    @commands.command(name="voicedelete")
+    async def voicedelete(self, ctx):
+        await send_log(f"'{ctx.prefix}voicedelete' command executed by {ctx.author}", "info")
+        if not self.spamming:
+            self.spamming = True
+            await self.spam_channels_delete(ctx, channel_type="voice")
+            self.spamming = False
+        else:
+            await ctx.send("Spamming is already in progress.")
+
+    @commands.command(name="categorydelete")
+    async def categorydelete(self, ctx):
+        await send_log(f"'{ctx.prefix}categorydelete' command executed by {ctx.author}", "info")
+        if not self.spamming:
+            self.spamming = True
+            await self.spam_channels_delete(ctx, channel_type="category")
+            self.spamming = False
+        else:
+            await ctx.send("Spamming is already in progress.")
+
+    async def spam_categories_make(self, ctx, count=50):
+        if not self.spamming: return
+        await send_log(f"Starting category spam in {ctx.guild.name}...", "warning")
+        for _ in range(count):
+            if not self.spamming: break
+            try:
+                await ctx.guild.create_category(generate_random_string(8))
+                await send_log(f"Created category for {ctx.guild.name}", "info")
+            except discord.Forbidden:
+                await send_log("Bot lacks permissions to create categories.", "error")
+                break
+            except discord.HTTPException as e:
+                await send_log(f"Failed to create category: {e}", "error")
+                break
+            await asyncio.sleep(1) # Delay to avoid rate limits
+        await send_log(f"Finished category spam in {ctx.guild.name}.", "warning")
+
+    @commands.command(name="categoryspam")
+    async def categoryspam(self, ctx, count: int = 50):
+        await send_log(f"'{ctx.prefix}categoryspam' command executed by {ctx.author} (count: {count})", "info")
+        if not self.spamming:
+            self.spamming = True
+            await self.spam_categories_make(ctx, count)
+            self.spamming = False
+        else:
+            await ctx.send("Spamming is already in progress.")
+
+    async def spam_voice_make(self, ctx, count=50):
+        if not self.spamming: return
+        await send_log(f"Starting voice channel spam in {ctx.guild.name}...", "warning")
+        for _ in range(count):
+            if not self.spamming: break
+            try:
+                await ctx.guild.create_voice_channel(generate_random_string(8))
+                await send_log(f"Created voice channel for {ctx.guild.name}", "info")
+            except discord.Forbidden:
+                await send_log("Bot lacks permissions to create voice channels.", "error")
+                break
+            except discord.HTTPException as e:
+                await send_log(f"Failed to create voice channel: {e}", "error")
+                break
+            await asyncio.sleep(1) # Delay to avoid rate limits
+        await send_log(f"Finished voice channel spam in {ctx.guild.name}.", "warning")
+
+    @commands.command(name="voicespam")
+    async def voicespam(self, ctx, count: int = 50):
+        await send_log(f"'{ctx.prefix}voicespam' command executed by {ctx.author} (count: {count})", "info")
+        if not self.spamming:
+            self.spamming = True
+            await self.spam_voice_make(ctx, count)
+            self.spamming = False
+        else:
+            await ctx.send("Spamming is already in progress.")
+
+    async def spam_webhooks_make(self, ctx, count=50):
+        if not self.spamming: return
+        await send_log(f"Starting webhook spam in {ctx.guild.name}...", "warning")
+        for channel in ctx.guild.text_channels:
+            if not self.spamming: break
+            for _ in range(count // len(ctx.guild.text_channels) + 1): # Distribute webhook creation across channels
+                if not self.spamming: break
+                try:
+                    await channel.create_webhook(name=generate_random_string(8))
+                    await send_log(f"Created webhook in channel {channel.name}", "info")
+                except discord.Forbidden:
+                    await send_log(f"Bot lacks permissions to create webhooks in {channel.name}.", "error")
+                    break
+                except discord.HTTPException as e:
+                    await send_log(f"Failed to create webhook in {channel.name}: {e}", "error")
+                    break
+                await asyncio.sleep(0.5)
+        await send_log(f"Finished webhook spam in {ctx.guild.name}.", "warning")
+
+    @commands.command(name="webhookspam")
+    async def webhookspam(self, ctx, count: int = 50):
+        await send_log(f"'{ctx.prefix}webhookspam' command executed by {ctx.author} (count: {count})", "info")
+        if not self.spamming:
+            self.spamming = True
+            await self.spam_webhooks_make(ctx, count)
+            self.spamming = False
+        else:
+            await ctx.send("Spamming is already in progress.")
+
+    async def spam_webhooks_delete(self, ctx):
+        if not self.spamming: return
+        await send_log(f"Starting webhook deletion spam in {ctx.guild.name}...", "warning")
+        for channel in ctx.guild.text_channels:
+            if not self.spamming: break
+            webhooks = await channel.webhooks()
+            for webhook in webhooks:
+                if not self.spamming: break
+                await safe_execute(webhook.delete)
+                await send_log(f"Deleted webhook {webhook.name} in {channel.name}", "info")
+                await asyncio.sleep(0.2)
+        await send_log(f"Finished webhook deletion spam in {ctx.guild.name}.", "warning")
+
+    @commands.command(name="webhooksdelete")
+    async def webhooksdelete(self, ctx):
+        await send_log(f"'{ctx.prefix}webhooksdelete' command executed by {ctx.author}", "info")
+        if not self.spamming:
+            self.spamming = True
+            await self.spam_webhooks_delete(ctx)
+            self.spamming = False
+        else:
+            await ctx.send("Spamming is already in progress.")
+
+    # Note: Polls and Events spamming requires more complex logic and might be better suited for separate files
+    # due to API interactions and potential for abuse. For simplicity, these are outlined conceptually.
+
+    async def spam_messages(self, ctx, count=100):
+        if not self.spamming: return
+        await send_log(f"Starting message spam in {ctx.guild.name}...", "warning")
+        target_channels = ctx.guild.text_channels
+        for i in range(count):
+            if not self.spamming: break
+            channel = random.choice(target_channels)
+            try:
+                await channel.send(f"SPAM MESSAGE {i+1} by {generate_random_string(5)}")
+                await send_log(f"Sent message {i+1}/{count} in {channel.name}", "info")
+            except discord.Forbidden:
+                await send_log(f"Bot lacks permissions to send messages in {channel.name}.", "error")
+            except discord.HTTPException as e:
+                await send_log(f"Failed to send message in {channel.name}: {e}", "error")
+            await asyncio.sleep(0.5) # Delay between messages
+        await send_log(f"Finished message spam in {ctx.guild.name}.", "warning")
+
+    @commands.command(name="messagespam")
+    async def messagespam(self, ctx, count: int = 100):
+        await send_log(f"'{ctx.prefix}messagespam' command executed by {ctx.author} (count: {count})", "info")
+        if not self.spamming:
+            self.spamming = True
+            await self.spam_messages(ctx, count)
+            self.spamming = False
+        else:
+            await ctx.send("Spamming is already in progress.")
+
+    async def spam_pings(self, ctx, count=10):
+        if not self.spamming: return
+        await send_log(f"Starting ping spam in {ctx.guild.name}...", "warning")
+        target_channels = ctx.guild.text_channels
+        for i in range(count):
+            if not self.spamming: break
+            channel = random.choice(target_channels)
+            try:
+                # Ping everyone (use with extreme caution and delays)
+                await channel.send(f"@everyone PING {i+1} {generate_random_string(3)}")
+                await send_log(f"Sent ping {i+1}/{count} in {channel.name}", "info")
+            except discord.Forbidden:
+                await send_log(f"Bot lacks permissions to send messages in {channel.name}.", "error")
+            except discord.HTTPException as e:
+                await send_log(f"Failed to send ping in {channel.name}: {e}", "error")
+            await asyncio.sleep(1.5) # Longer delay for pings
+        await send_log(f"Finished ping spam in {ctx.guild.name}.", "warning")
+
+    @commands.command(name="pingspam")
+    async def pingspam(self, ctx, count: int = 10):
+        await send_log(f"'{ctx.prefix}pingspam' command executed by {ctx.author} (count: {count})", "info")
+        if not self.spamming:
+            self.spamming = True
+            await self.spam_pings(ctx, count)
+            self.spamming = False
+        else:
+            await ctx.send("Spamming is already in progress.")
+
+    async def spam_spoiler_messages(self, ctx, count=50):
+        if not self.spamming: return
+        await send_log(f"Starting spoiler spam in {ctx.guild.name}...", "warning")
+        target_channels = ctx.guild.text_channels
+        for i in range(count):
+            if not self.spamming: break
+            channel = random.choice(target_channels)
+            try:
+                spoiler_text = f"||{generate_random_string(10)}||"
+                await channel.send(spoiler_text)
+                await send_log(f"Sent spoiler message {i+1}/{count} in {channel.name}", "info")
+            except discord.Forbidden:
+                await send_log(f"Bot lacks permissions to send messages in {channel.name}.", "error")
+            except discord.HTTPException as e:
+                await send_log(f"Failed to send spoiler message in {channel.name}: {e}", "error")
+            await asyncio.sleep(0.7)
+        await send_log(f"Finished spoiler spam in {ctx.guild.name}.", "warning")
+
+    @commands.command(name="spoilerspam")
+    async def spoilerspam(self, ctx, count: int = 50):
+        await send_log(f"'{ctx.prefix}spoilerspam' command executed by {ctx.author} (count: {count})", "info")
+        if not self.spamming:
+            self.spamming = True
+            await self.spam_spoiler_messages(ctx, count)
+            self.spamming = False
+        else:
+            await ctx.send("Spamming is already in progress.")
+
+    async def spam_invite_create(self, ctx, count=20):
+        if not self.spamming: return
+        await send_log(f"Starting invite creation spam in {ctx.guild.name}...", "warning")
+        for _ in range(count):
+            if not self.spamming: break
+            channel = random.choice(ctx.guild.text_channels) # Invites are created in text channels
+            try:
+                invite = await channel.create_invite(max_age=60, max_uses=1)
+                await send_log(f"Created invite: {invite.url} in {channel.name}", "info")
+            except discord.Forbidden:
+                await send_log(f"Bot lacks permissions to create invites in {channel.name}.", "error")
+            except discord.HTTPException as e:
+                await send_log(f"Failed to create invite in {channel.name}: {e}", "error")
+            await asyncio.sleep(1)
+        await send_log(f"Finished invite creation spam in {ctx.guild.name}.", "warning")
+
+    @commands.command(name="invitespam")
+    async def invitespam(self, ctx, count: int = 20):
+        await send_log(f"'{ctx.prefix}invitespam' command executed by {ctx.author} (count: {count})", "info")
+        if not self.spamming:
+            self.spamming = True
+            await self.spam_invite_create(ctx, count)
+            self.spamming = False
+        else:
+            await ctx.send("Spamming is already in progress.")
+
+    async def spam_invite_delete(self, ctx):
+        if not self.spamming: return
+        await send_log(f"Starting invite deletion spam in {ctx.guild.name}...", "warning")
+        invites = await ctx.guild.invites()
+        if not invites:
+            await send_log("No invites found to delete.", "info")
+            return
+        for invite in invites:
+            if not self.spamming: break
+            try:
+                await invite.delete()
+                await send_log(f"Deleted invite: {invite.code}", "info")
+            except discord.Forbidden:
+                await send_log("Bot lacks permissions to delete invites.", "error")
+            except discord.HTTPException as e:
+                await send_log(f"Failed to delete invite {invite.code}: {e}", "error")
+            await asyncio.sleep(0.5)
+        await send_log(f"Finished invite deletion spam in {ctx.guild.name}.", "warning")
+
+    @commands.command(name="invitedelete")
+    async def invitedelete(self, ctx):
+        await send_log(f"'{ctx.prefix}invitedelete' command executed by {ctx.author}", "info")
+        if not self.spamming:
+            self.spamming = True
+            await self.spam_invite_delete(ctx)
+            self.spamming = False
+        else:
+            await ctx.send("Spamming is already in progress.")
+
+    # Emojis and Stickers spamming are complex due to limits and permissions.
+    # This is a simplified version.
+    async def spam_emojis_make(self, ctx, count=20):
+        if not self.spamming: return
+        await send_log(f"Starting emoji creation spam in {ctx.guild.name}...", "warning")
+        for i in range(count):
+            if not self.spamming: break
+            try:
+                # You need to provide actual emoji images/files for this to work.
+                # For demonstration, we'll use a placeholder.
+                # A real implementation would involve reading image files.
+                # Example: emoji_bytes = await discord.http.client.HTTPClient().get_bytes("URL_TO_EMOJI_IMAGE")
+                await ctx.guild.create_custom_emoji(name=f"spame{i}", image=None) # Placeholder, needs image data
+                await send_log(f"Attempted to create emoji {i+1}/{count}", "info")
+            except discord.Forbidden:
+                await send_log("Bot lacks permissions to create emojis.", "error")
+                break
+            except discord.HTTPException as e:
+                await send_log(f"Failed to create emoji: {e}", "error")
+                break
+            await asyncio.sleep(1.5)
+        await send_log(f"Finished emoji creation spam in {ctx.guild.name}.", "warning")
+
+    @commands.command(name="emojispam")
+    async def emojispam(self, ctx, count: int = 20):
+        await send_log(f"'{ctx.prefix}emojispam' command executed by {ctx.author} (count: {count})", "info")
+        await ctx.send("Emoji spam requires actual image files. This is a placeholder and may fail without them.")
+        if not self.spamming:
+            self.spamming = True
+            await self.spam_emojis_make(ctx, count)
+            self.spamming = False
+        else:
+            await ctx.send("Spamming is already in progress.")
+
+    async def spam_emojis_delete(self, ctx):
+        if not self.spamming: return
+        await send_log(f"Starting emoji deletion spam in {ctx.guild.name}...", "warning")
+        for emoji in ctx.guild.emojis:
+            if not self.spamming: break
+            await safe_execute(emoji.delete)
+            await send_log(f"Deleted emoji: {emoji.name}", "info")
+            await asyncio.sleep(0.5)
+        await send_log(f"Finished emoji deletion spam in {ctx.guild.name}.", "warning")
+
+    @commands.command(name="emojidelete")
+    async def emojidelete(self, ctx):
+        await send_log(f"'{ctx.prefix}emojidelete' command executed by {ctx.author}", "info")
+        if not self.spamming:
+            self.spamming = True
+            await self.spam_emojis_delete(ctx)
+            self.spamming = False
+        else:
+            await ctx.send("Spamming is already in progress.")
+
+    # Sticker spam is similar to emoji spam, requires sticker files.
+    # Sticker deletion is also possible.
+
+    async def spam_kick_vcall(self, ctx, delay=1):
+        if not self.spamming: return
+        await send_log(f"Starting voice channel join kick spam in {ctx.guild.name}...", "warning")
+        await ctx.send("Bot will now attempt to kick users who join voice channels. This requires `KICK_MEMBERS` permission.")
+
+        async def on_voice_state_update(member, before, after):
+            if not self.spamming: return
+            if before.channel is None and after.channel is not None: # User joined a voice channel
+                await send_log(f"User joined VC: {member.name} in {after.channel.name}", "info")
+                await safe_execute(ctx.guild.kick, member, reason="Auto-kicked by spam bot")
+                await send_log(f"Kicked {member.name}", "info")
+                await asyncio.sleep(delay) # Throttle kicks
+
+        # Temporarily add listener
+        self.bot.add_listener(on_voice_state_update, name='on_voice_state_update_kick')
+        await send_log("Voice state update listener for kicking added.", "info")
+
+        # Keep the command running for a duration or until stopped
+        # For Render, a very long sleep might be problematic. Use a reasonable timeout or a stop command.
+        await asyncio.sleep(30) # Example: run for 30 seconds
+
+        self.bot.remove_listener(on_voice_state_update, name='on_voice_state_update_kick')
+        await send_log("Voice state update listener for kicking removed.", "info")
+        if self.spamming: # If not stopped manually
+            self.spamming = False # Reset spam flag if it times out
+            await send_log(f"Voice channel join kick spam finished in {ctx.guild.name}.", "warning")
+
+    @commands.command(name="kickvcall")
+    async def kickvcall(self, ctx):
+        await send_log(f"'{ctx.prefix}kickvcall' command executed by {ctx.author}", "info")
+        if not self.spamming:
+            self.spamming = True
+            await ctx.send("Starting voice channel join kick spam. Use `.stop` to end.")
+            await self.spam_kick_vcall(ctx)
+        else:
+            await ctx.send("Spamming is already in progress.")
+
+    async def spam_move_vcall(self, ctx, target_channel_name="new_channel", delay=2):
+        if not self.spamming: return
+        await send_log(f"Starting voice channel move spam in {ctx.guild.name}...", "warning")
+        target_channel = discord.utils.get(ctx.guild.voice_channels, name=target_channel_name)
+        if not target_channel:
+            await ctx.send(f"Target voice channel '{target_channel_name}' not found. Please create it first.")
+            return
+
+        async def on_voice_state_update(member, before, after):
+            if not self.spamming: return
+            if before.channel is not None and after.channel is not None and before.channel != after.channel: # User moved channels
+                await send_log(f"User moved: {member.name} from {before.channel.name} to {after.channel.name}", "info")
+                await safe_execute(member.move, channel=target_channel, reason="Auto-moved by spam bot")
+                await send_log(f"Moved {member.name} to {target_channel.name}", "info")
+                await asyncio.sleep(delay)
+
+        self.bot.add_listener(on_voice_state_update, name='on_voice_state_update_move')
+        await send_log("Voice state update listener for moving added.", "info")
+
+        await asyncio.sleep(30) # Example: run for 30 seconds
+
+        self.bot.remove_listener(on_voice_state_update, name='on_voice_state_update_move')
+        await send_log("Voice state update listener for moving removed.", "info")
+        if self.spamming:
+            self.spamming = False
+            await send_log(f"Voice channel move spam finished in {ctx.guild.name}.", "warning")
+
+    @commands.command(name="movevcall")
+    async def movevcall(self, ctx, target_channel_name: str = "new_vc"):
+        await send_log(f"'{ctx.prefix}movevcall' command executed by {ctx.author} (target: {target_channel_name})", "info")
+        if not self.spamming:
+            self.spamming = True
+            await ctx.send(f"Starting voice channel move spam to '{target_channel_name}'. Use `.stop` to end.")
+            await self.spam_move_vcall(ctx, target_channel_name)
+        else:
+            await ctx.send("Spamming is already in progress.")
+
+    async def spam_mute_vc(self, ctx, count=50, delay=0.5):
+        if not self.spamming: return
+        await send_log(f"Starting voice channel mute spam in {ctx.guild.name}...", "warning")
+        # This requires `MUTE_MEMBERS` permission. It's often better to use `timeout` for broader compatibility.
+        # For now, we'll assume direct mute is possible or use timeout.
+        await ctx.send("Attempting to mute users in voice channels. This may require specific permissions or fall back to timeouts.")
+
+        voice_channels = ctx.guild.voice_channels
+        if not voice_channels:
+            await send_log("No voice channels found.", "warning")
+            return
+
+        for _ in range(count):
+            if not self.spamming: break
+            channel = random.choice(voice_channels)
+            members_in_vc = [m for m in channel.members if not m.bot and m != self.bot.user]
+            if not members_in_vc:
+                await asyncio.sleep(delay)
+                continue
+
+            member_to_mute = random.choice(members_in_vc)
+            try:
+                # Direct mute is complicated and often not directly exposed this way for spam.
+                # We'll use timeout as a more reliable alternative for "muting".
+                duration = datetime.timedelta(minutes=1) # Short timeout duration
+                await member_to_mute.timeout(duration, reason="Spam mute")
+                await send_log(f"Timed out member {member_to_mute.name} in {channel.name}", "info")
+            except discord.Forbidden:
+                await send_log(f"Bot lacks permissions to timeout/mute {member_to_mute.name}.", "error")
+            except discord.HTTPException as e:
+                await send_log(f"Failed to timeout/mute {member_to_mute.name}: {e}", "error")
+            await asyncio.sleep(delay)
+        await send_log(f"Finished voice channel mute spam in {ctx.guild.name}.", "warning")
+
+    @commands.command(name="spammutevc")
+    async def spammutevc(self, ctx, count: int = 50):
+        await send_log(f"'{ctx.prefix}spammutevc' command executed by {ctx.author} (count: {count})", "info")
+        if not self.spamming:
+            self.spamming = True
+            await ctx.send("Starting voice channel mute/timeout spam. Use `.stop` to end.")
+            await self.spam_mute_vc(ctx, count)
+            self.spamming = False
+        else:
+            await ctx.send("Spamming is already in progress.")
+
+    async def spam_ban_all(self, ctx):
+        if not self.spamming: return
+        await send_log(f"Starting mass ban in {ctx.guild.name}...", "error")
+        await ctx.send("WARNING: This command will attempt to ban all members. This is destructive. Use with extreme caution.")
+        await asyncio.sleep(3) # Give user a chance to stop
+
+        members_to_ban = [m for m in ctx.guild.members if m != self.bot.user and not m.bot]
+        for member in members_to_ban:
+            if not self.spamming: break
+            try:
+                await ctx.guild.ban(member, reason="Mass ban by bot")
+                await send_log(f"Banned {member.name}", "info")
+            except discord.Forbidden:
+                await send_log(f"Bot lacks permissions to ban {member.name}.", "error")
+                break # Stop if permissions are insufficient
+            except discord.HTTPException as e:
+                await send_log(f"Failed to ban {member.name}: {e}", "error")
+            await asyncio.sleep(0.5)
+        await send_log(f"Mass ban process finished in {ctx.guild.name}.", "error")
+
+    @commands.command(name="banall")
+    async def banall(self, ctx):
+        await send_log(f"'{ctx.prefix}banall' command executed by {ctx.author}", "info")
+        if not self.spamming:
+            self.spamming = True
+            await self.spam_ban_all(ctx)
+            self.spamming = False
+        else:
+            await ctx.send("Spamming is already in progress.")
+
+    async def spam_kick_all(self, ctx):
+        if not self.spamming: return
+        await send_log(f"Starting mass kick in {ctx.guild.name}...", "warning")
+        await ctx.send("WARNING: This command will attempt to kick all members. This is destructive. Use with extreme caution.")
+        await asyncio.sleep(3)
+
+        members_to_kick = [m for m in ctx.guild.members if m != self.bot.user and not m.bot]
+        for member in members_to_kick:
+            if not self.spamming: break
+            try:
+                await ctx.guild.kick(member, reason="Mass kick by bot")
+                await send_log(f"Kicked {member.name}", "info")
+            except discord.Forbidden:
+                await send_log(f"Bot lacks permissions to kick {member.name}.", "error")
+                break
+            except discord.HTTPException as e:
+                await send_log(f"Failed to kick {member.name}: {e}", "error")
+            await asyncio.sleep(0.5)
+        await send_log(f"Mass kick process finished in {ctx.guild.name}.", "warning")
+
+    @commands.command(name="kickall")
+    async def kickall(self, ctx):
+        await send_log(f"'{ctx.prefix}kickall' command executed by {ctx.author}", "info")
+        if not self.spamming:
+            self.spamming = True
+            await self.spam_kick_all(ctx)
+            self.spamming = False
+        else:
+            await ctx.send("Spamming is already in progress.")
+
+    async def spam_change_nicknames(self, ctx, nickname_base="Raided"):
+        if not self.spamming: return
+        await send_log(f"Starting nickname change spam in {ctx.guild.name}...", "warning")
+        for member in ctx.guild.members:
+            if not self.spamming: break
+            if member == self.bot.user: continue # Don't change own nickname
+            try:
+                await member.edit(nick=f"{nickname_base}-{generate_random_string(4)}")
+                await send_log(f"Changed nickname for {member.name}", "info")
+            except discord.Forbidden:
+                await send_log(f"Bot lacks permissions to change nickname for {member.name}.", "error")
+            except discord.HTTPException as e:
+                await send_log(f"Failed to change nickname for {member.name}: {e}", "error")
+            await asyncio.sleep(0.3)
+        await send_log(f"Nickname change spam finished in {ctx.guild.name}.", "warning")
+
+    @commands.command(name="spamnicknamechange")
+    async def spamnicknamechange(self, ctx, nickname_base: str = "Raided"):
+        await send_log(f"'{ctx.prefix}spamnicknamechange' command executed by {ctx.author} (base: {nickname_base})", "info")
+        if not self.spamming:
+            self.spamming = True
+            await self.spam_change_nicknames(ctx, nickname_base)
+            self.spamming = False
+        else:
+            await ctx.send("Spamming is already in progress.")
+
+    async def fix_nicknames(self, ctx):
+        if not self.spamming: return
+        await send_log(f"Starting nickname fix in {ctx.guild.name}...", "info")
+        for member in ctx.guild.members:
+            if not self.spamming: break
+            if member == self.bot.user: continue
+            if member.nick: # Only change if they have a nickname
+                try:
+                    await member.edit(nick=None) # Reset nickname to username
+                    await send_log(f"Reset nickname for {member.name}", "info")
+                except discord.Forbidden:
+                    await send_log(f"Bot lacks permissions to reset nickname for {member.name}.", "error")
+                except discord.HTTPException as e:
+                    await send_log(f"Failed to reset nickname for {member.name}: {e}", "error")
+                await asyncio.sleep(0.3)
+        await send_log(f"Nickname fix finished in {ctx.guild.name}.", "info")
+
+    @commands.command(name="fixnickname")
+    async def fixnickname(self, ctx):
+        await send_log(f"'{ctx.prefix}fixnickname' command executed by {ctx.author}", "info")
+        if not self.spamming:
+            self.spamming = True
+            await self.fix_nicknames(ctx)
+            self.spamming = False
+        else:
+            await ctx.send("Operation is already in progress.")
+
+    @commands.command(name="getserverID")
+    async def get_server_id(self, ctx):
+        await send_log(f"'{ctx.prefix}getserverID' command executed by {ctx.author}", "info")
+        await ctx.send(f"The Server ID is: `{ctx.guild.id}`")
+
+    async def spam_dm_all(self, ctx, message_content="Hello!"):
+        if not self.spamming: return
+        await send_log(f"Starting mass DM spam in {ctx.guild.name}...", "warning")
+        await ctx.send("WARNING: This will attempt to DM every member. Ensure you have permission and are aware of Discord's ToS.")
+        await asyncio.sleep(3)
+
+        members_to_dm = [m for m in ctx.guild.members if m != self.bot.user and not m.bot]
+        for member in members_to_dm:
+            if not self.spamming: break
+            try:
+                await member.send(f"{message_content} (Sent from server: {ctx.guild.name})")
+                await send_log(f"Sent DM to {member.name}", "info")
+            except discord.Forbidden:
+                await send_log(f"Could not DM {member.name} (likely has DMs disabled or blocked the bot).", "warning")
+            except discord.HTTPException as e:
+                await send_log(f"Failed to send DM to {member.name}: {e}", "error")
+            await asyncio.sleep(0.7)
+        await send_log(f"Mass DM spam finished in {ctx.guild.name}.", "warning")
+
+    @commands.command(name="spamDMall")
+    async def spamDMall(self, ctx, *, message_content: str="You have been raided!"):
+        await send_log(f"'{ctx.prefix}spamDMall' command executed by {ctx.author} (message: '{message_content}')", "info")
+        if not self.spamming:
+            self.spamming = True
+            await self.spam_dm_all(ctx, message_content)
+            self.spamming = False
+        else:
+            await ctx.send("Spamming is already in progress.")
+
+    async def spam_ping_all_channel(self, ctx, channel_id: int, count=10):
+        if not self.spamming: return
+        await send_log(f"Starting ping spam in specific channel (ID: {channel_id}) in {ctx.guild.name}...", "warning")
+        channel = ctx.guild.get_channel(channel_id)
+        if not channel or not isinstance(channel, discord.TextChannel):
+            await send_log(f"Channel with ID {channel_id} not found or is not a text channel.", "error")
+            return
+
+        for i in range(count):
+            if not self.spamming: break
+            try:
+                await channel.send(f"@everyone PING {i+1}/{count} {generate_random_string(3)}")
+                await send_log(f"Sent ping {i+1}/{count} in channel {channel.name}", "info")
+            except discord.Forbidden:
+                await send_log(f"Bot lacks permissions to send messages in {channel.name}.", "error")
+            except discord.HTTPException as e:
+                await send_log(f"Failed to send ping in {channel.name}: {e}", "error")
+            await asyncio.sleep(1.5)
+        await send_log(f"Ping spam in channel {channel.name} finished.", "warning")
+
+    @commands.command(name="spampingall")
+    async def spampingall(self, ctx, channel_id: int, count: int = 10):
+        await send_log(f"'{ctx.prefix}spampingall' command executed by {ctx.author} (channel: {channel_id}, count: {count})", "info")
+        if not self.spamming:
+            self.spamming = True
+            await self.spam_ping_all_channel(ctx, channel_id, count)
+            self.spamming = False
+        else:
+            await ctx.send("Spamming is already in progress.")
+
+    async def spam_rename_roles(self, ctx, rename_base="RaidedRole"):
+        if not self.spamming: return
+        await send_log(f"Starting role rename spam in {ctx.guild.name}...", "warning")
+        for role in ctx.guild.roles:
+            if not self.spamming: break
+            if role.is_default(): continue # Skip @everyone role
+            try:
+                await role.edit(name=f"{rename_base}-{generate_random_string(4)}")
+                await send_log(f"Renamed role to: {role.name}", "info")
+            except discord.Forbidden:
+                await send_log(f"Bot lacks permissions to rename role: {role.name}.", "error")
+            except discord.HTTPException as e:
+                await send_log(f"Failed to rename role {role.name}: {e}", "error")
+            await asyncio.sleep(0.5)
+        await send_log(f"Role rename spam finished in {ctx.guild.name}.", "warning")
+
+    @commands.command(name="spamrenameroles")
+    async def spamrenameroles(self, ctx, rename_base: str = "RaidedRole"):
+        await send_log(f"'{ctx.prefix}spamrenameroles' command executed by {ctx.author} (base: {rename_base})", "info")
+        if not self.spamming:
+            self.spamming = True
+            await self.spam_rename_roles(ctx, rename_base)
+            self.spamming = False
+        else:
+            await ctx.send("Spamming is already in progress.")
+
+    async def spam_rename_channels(self, ctx, rename_base="RaidedCh"):
+        if not self.spamming: return
+        await send_log(f"Starting channel rename spam in {ctx.guild.name}...", "warning")
+        for channel in ctx.guild.channels:
+            if not self.spamming: break
+            try:
+                await channel.edit(name=f"{rename_base}-{generate_random_string(4)}")
+                await send_log(f"Renamed channel to: {channel.name}", "info")
+            except discord.Forbidden:
+                await send_log(f"Bot lacks permissions to rename channel: {channel.name}.", "error")
+            except discord.HTTPException as e:
+                await send_log(f"Failed to rename channel {channel.name}: {e}", "error")
+            await asyncio.sleep(0.5)
+        await send_log(f"Channel rename spam finished in {ctx.guild.name}.", "warning")
+
+    @commands.command(name="spamrenamechannels")
+    async def spamrenamechannels(self, ctx, rename_base: str = "RaidedCh"):
+        await send_log(f"'{ctx.prefix}spamrenamechannels' command executed by {ctx.author} (base: {rename_base})", "info")
+        if not self.spamming:
+            self.spamming = True
+            await self.spam_rename_channels(ctx, rename_base)
+            self.spamming = False
+        else:
+            await ctx.send("Spamming is already in progress.")
+
+    async def spam_bot_nickname(self, ctx, count=10):
+        if not self.spamming: return
+        await send_log(f"Starting self-nickname spam for bot in {ctx.guild.name}...", "info")
+        original_name = self.bot.user.name
+        for i in range(count):
+            if not self.spamming: break
+            try:
+                await self.bot.user.edit(nick=f"Bot-{generate_random_string(5)}")
+                await send_log(f"Changed own nickname to: {self.bot.user.nick}", "info")
+            except discord.Forbidden:
+                await send_log("Bot lacks permissions to change its own nickname.", "error")
+            except discord.HTTPException as e:
+                await send_log(f"Failed to change own nickname: {e}", "error")
+            await asyncio.sleep(1)
+        # Attempt to reset to original name or a default
+        try:
+            await self.bot.user.edit(nick=original_name)
+            await send_log(f"Reset own nickname to: {original_name}", "info")
+        except: pass # Ignore errors on reset attempt
+        await send_log(f"Self-nickname spam finished in {ctx.guild.name}.", "info")
+
+    @commands.command(name="spambotnickname")
+    async def spambotnickname(self, ctx, count: int = 10):
+        await send_log(f"'{ctx.prefix}spambotnickname' command executed by {ctx.author} (count: {count})", "info")
+        if not self.spamming:
+            self.spamming = True
+            await self.spam_bot_nickname(ctx, count)
+            self.spamming = False
+        else:
+            await ctx.send("Spamming is already in progress.")
+
+    @commands.command(name="servernamechange")
+    async def server_name_change(self, ctx, *, new_name="RaidedServer"):
+        await send_log(f"'{ctx.prefix}servernamechange' command executed by {ctx.author} (new name: {new_name})", "info")
+        try:
+            await ctx.guild.edit(name=new_name)
+            await send_log(f"Server name changed to: {new_name}", "info")
+            await ctx.send(f"Server name changed to `{new_name}`.")
+        except discord.Forbidden:
+            await send_log("Bot lacks permissions to change server name.", "error")
+            await ctx.send("I don't have permissions to change the server name.")
+        except discord.HTTPException as e:
+            await send_log(f"Failed to change server name: {e}", "error")
+            await ctx.send("An error occurred while trying to change the server name.")
+
+    @commands.command(name="serverprofilechange")
+    async def server_profile_change(self, ctx, image_url: str = None):
+        await send_log(f"'{ctx.prefix}serverprofilechange' command executed by {ctx.author} (URL: {image_url})", "info")
+        if image_url:
+            try:
+                async with ctx.bot.http.get(image_url) as response:
+                    if response.status != 200:
+                        await ctx.send("Could not download image from the provided URL.")
+                        return
+                    image_data = await response.read()
+                await ctx.guild.edit(icon=image_data)
+                await ctx.send("Server profile picture changed successfully.")
+                await send_log(f"Server icon changed by {ctx.author.name}", "info")
+            except discord.Forbidden:
+                await send_log("Bot lacks permissions to change server icon.", "error")
+                await ctx.send("I don't have permissions to change the server icon.")
+            except discord.HTTPException as e:
+                await send_log(f"Failed to change server icon: {e}", "error")
+                await ctx.send("An error occurred while trying to change the server icon.")
+            except Exception as e: # Catch other potential errors like invalid URL format
+                await send_log(f"An unexpected error occurred while changing server icon: {e}", "error")
+                await ctx.send("An unexpected error occurred.")
+        else:
+            await ctx.send("Please provide an image URL to change the server icon.")
+
+    async def spam_unban_all(self, ctx):
+        if not self.spamming: return
+        await send_log(f"Starting mass unban in {ctx.guild.name}...", "info")
+        try:
+            bans = await ctx.guild.bans()
+            if not bans:
+                await send_log("No members are currently banned.", "info")
+                return
+
+            for entry in bans:
+                if not self.spamming: break
+                member = entry.user
+                try:
+                    await ctx.guild.unban(member, reason="Mass unban by bot")
+                    await send_log(f"Unbanned {member.name}", "info")
+                except discord.Forbidden:
+                    await send_log(f"Bot lacks permissions to unban {member.name}.", "error")
+                    break
+                except discord.HTTPException as e:
+                    await send_log(f"Failed to unban {member.name}: {e}", "error")
+                await asyncio.sleep(0.5)
+            await send_log(f"Mass unban process finished in {ctx.guild.name}.", "info")
+        except discord.Forbidden:
+            await send_log("Bot lacks permissions to view bans or unban members.", "error")
+        except discord.HTTPException as e:
+            await send_log(f"An error occurred during mass unban: {e}", "error")
+
+    @commands.command(name="unbanall")
+    async def unbanall(self, ctx):
+        await send_log(f"'{ctx.prefix}unbanall' command executed by {ctx.author}", "info")
+        if not self.spamming:
+            self.spamming = True
+            await self.spam_unban_all(ctx)
+            self.spamming = False
+        else:
+            await ctx.send("Operation is already in progress.")
+
+    async def spam_force_mute_vc(self, ctx):
+        if not self.spamming: return
+        await send_log(f"Starting force mute all in voice channels in {ctx.guild.name}...", "warning")
+        await ctx.send("Attempting to force mute all users in voice channels. This requires `MUTE_MEMBERS` permission.")
+        for channel in ctx.guild.voice_channels:
+            if not self.spamming: break
+            for member in channel.members:
+                if not self.spamming: break
+                if member == self.bot.user or member.bot: continue
+                try:
+                    # Direct mute is often not available as a spam action. Using timeout is preferred.
+                    # If direct mute is needed, check specific Discord library capabilities.
+                    # For this example, we use timeout as a substitute.
+                    import datetime
+                    duration = datetime.timedelta(minutes=1)
+                    await member.timeout(duration, reason="Force mute by bot")
+                    await send_log(f"Timed out {member.name} in {channel.name}", "info")
+                except discord.Forbidden:
+                    await send_log(f"Bot lacks permissions to timeout/mute {member.name}.", "error")
+                except discord.HTTPException as e:
+                    await send_log(f"Failed to timeout/mute {member.name}: {e}", "error")
+                await asyncio.sleep(0.3)
+        await send_log(f"Force mute all in voice channels finished in {ctx.guild.name}.", "warning")
+
+    @commands.command(name="forcemuteall")
+    async def forcemuteall(self, ctx):
+        await send_log(f"'{ctx.prefix}forcemuteall' command executed by {ctx.author}", "info")
+        if not self.spamming:
+            self.spamming = True
+            await self.spam_force_mute_vc(ctx)
+            self.spamming = False
+        else:
+            await ctx.send("Spamming is already in progress.")
+
+    async def spam_timeout_all(self, ctx, duration_minutes=1):
+        if not self.spamming: return
+        await send_log(f"Starting timeout spam for all members in {ctx.guild.name}...", "warning")
+        await ctx.send(f"WARNING: Attempting to timeout all members for {duration_minutes} minute(s). Requires `MODERATE_MEMBERS` permission.")
+        import datetime
+        duration = datetime.timedelta(minutes=duration_minutes)
+        members_to_timeout = [m for m in ctx.guild.members if m != self.bot.user and not m.bot]
+
+        for member in members_to_timeout:
+            if not self.spamming: break
+            try:
+                await member.timeout(duration, reason="Spam timeout by bot")
+                await send_log(f"Timed out {member.name}", "info")
+            except discord.Forbidden:
+                await send_log(f"Bot lacks permissions to timeout {member.name}.", "error")
+            except discord.HTTPException as e:
+                await send_log(f"Failed to timeout {member.name}: {e}", "error")
+            await asyncio.sleep(0.5)
+        await send_log(f"Timeout spam finished in {ctx.guild.name}.", "warning")
+
+    @commands.command(name="timeoutall")
+    async def timeoutall(self, ctx, duration_minutes: int = 1):
+        await send_log(f"'{ctx.prefix}timeoutall' command executed by {ctx.author} (duration: {duration_minutes} min)", "info")
+        if not self.spamming:
+            self.spamming = True
+            await self.spam_timeout_all(ctx, duration_minutes)
+            self.spamming = False
+        else:
+            await ctx.send("Spamming is already in progress.")
+
+    @commands.command(name="cloneserver")
+    async def clone_server(self, ctx):
+        await send_log(f"'{ctx.prefix}cloneserver' command executed by {ctx.author}", "info")
+        await ctx.send("Server cloning functionality requires significant logic to copy channels, roles, etc. This is a placeholder.")
+        # This is a complex command. It would involve:
+        # 1. Iterating through all categories, channels, roles, etc. of the source guild.
+        # 2. Creating corresponding entities in a new/target guild (or within the same guild if that's the intent).
+        # 3. Handling permissions, webhooks, emojis, etc.
+        # Due to complexity and potential for abuse, full implementation is omitted here.
+
+    @commands.command(name="forceadmin")
+    async def force_admin(self, ctx, member: discord.Member = None):
+        await send_log(f"'{ctx.prefix}forceadmin' command executed by {ctx.author} (target: {member})", "info")
+        if member is None:
+            member = ctx.author # Default to the command invoker
+        if not self.spamming: # Use spamming flag to indicate this action is in progress
+            self.spamming = True
+            await ctx.send(f"Attempting to give administrator privileges to {member.mention}...")
+            try:
+                admin_role = discord.utils.get(ctx.guild.roles, name="Administrator") # Or look for a specific role
+                if admin_role:
+                     await member.add_roles(admin_role, reason="Force admin by bot")
+                     await send_log(f"Added to Administrator role: {member.name}", "info")
+                else:
+                    # If no 'Administrator' role, create one or grant permissions directly (more complex)
+                    # For simplicity, we'll assume the 'Administrator' role exists or is created.
+                    # A more robust solution would create the role if missing.
+                    await ctx.send("Could not find an 'Administrator' role. Please ensure it exists.")
+                await ctx.send(f"Successfully granted administrator privileges to {member.mention}.")
+            except discord.Forbidden:
+                await send_log(f"Bot lacks permissions to manage roles or grant admin to {member.name}.", "error")
+                await ctx.send("I don't have the necessary permissions to grant administrator privileges.")
+            except discord.HTTPException as e:
+                await send_log(f"Failed to grant admin to {member.name}: {e}", "error")
+                await ctx.send("An error occurred while trying to grant administrator privileges.")
+            finally:
+                self.spamming = False # Reset flag
+        else:
+            await ctx.send("Another operation is in progress.")
+
+    async def admin_all(self, ctx, grant=True): # grant=True for admin, grant=False for unadmin
+        action = "granting admin" if grant else "revoking admin"
+        await send_log(f"Starting mass {action} in {ctx.guild.name}...", "info")
+        await ctx.send(f"WARNING: Attempting to {action} for all members. This requires `MANAGE_ROLES` permission.")
+        await asyncio.sleep(3)
+
+        admin_role = discord.utils.get(ctx.guild.roles, name="Administrator") # Standard admin role name
+        if not admin_role:
+            await ctx.send("The 'Administrator' role was not found. Cannot perform this action.")
+            return
+
+        members_to_modify = [m for m in ctx.guild.members if m != self.bot.user and not m.bot]
+
+        for member in members_to_modify:
+            if not self.spamming: break
+            try:
+                if grant:
+                    if admin_role not in member.roles:
+                        await member.add_roles(admin_role, reason=f"Mass {action} by bot")
+                        await send_log(f"Granted admin to {member.name}", "info")
+                else: # Revoke admin
+                    if admin_role in member.roles:
+                        await member.remove_roles(admin_role, reason=f"Mass {action} by bot")
+                        await send_log(f"Revoked admin from {member.name}", "info")
+            except discord.Forbidden:
+                await send_log(f"Bot lacks permissions to {action} for {member.name}.", "error")
+                break
+            except discord.HTTPException as e:
+                await send_log(f"Failed to {action} for {member.name}: {e}", "error")
+            await asyncio.sleep(0.5)
+        await send_log(f"Mass {action} finished in {ctx.guild.name}.", "info")
+
+    @commands.command(name="adminall")
+    async def adminall(self, ctx):
+        await send_log(f"'{ctx.prefix}adminall' command executed by {ctx.author}", "info")
+        if not self.spamming:
+            self.spamming = True
+            await self.admin_all(ctx, grant=True)
+            self.spamming = False
+        else:
+            await ctx.send("Operation is already in progress.")
+
+    @commands.command(name="unadminall")
+    async def unadminall(self, ctx):
+        await send_log(f"'{ctx.prefix}unadminall' command executed by {ctx.author}", "info")
+        if not self.spamming:
+            self.spamming = True
+            await self.admin_all(ctx, grant=False)
+            self.spamming = False
+        else:
+            await ctx.send("Operation is already in progress.")
+
+    # Raid server command is highly destructive and often combines many of the above.
+    # For example, it could spam channels, roles, messages, kick/ban members.
+    # This is a conceptual placeholder.
+    @commands.command(name="raidserver")
+    async def raid_server(self, ctx):
+        await send_log(f"'{ctx.prefix}raidserver' command executed by {ctx.author}", "error")
+        await ctx.send("WARNING: The 'raidserver' command is highly destructive and combines multiple spam actions. Use with EXTREME caution.")
+        await asyncio.sleep(5) # More time to abort
+
+        if not self.spamming:
+            self.spamming = True
+            await ctx.send("Initiating server raid...")
+
+            # Example raid sequence (combine other spam commands)
+            await self.spam_channels_make(ctx, 10) # Spam channels
+            await self.spam_roles_make(ctx, 20)   # Spam roles
+            await self.spam_messages(ctx, 50)     # Spam messages
+            await self.spam_kick_all(ctx)         # Kick members (if permissions allow)
+            # Add more destructive actions as needed...
+
+            await ctx.send("Server raid sequence initiated.")
+            # The spamming flag needs careful management here if individual commands don't reset it.
+            # For simplicity, we assume individual spam commands are not called concurrently with 'raidserver'.
+            # self.spamming = False # Reset when fully complete or if stopped.
+        else:
+            await ctx.send("Spamming is already in progress. Cannot initiate raid.")
+
+    @commands.command(name="listservers")
+    async def list_servers(self, ctx):
+        await send_log(f"'{ctx.prefix}listservers' command executed by {ctx.author}", "info")
+        server_list = "\n".join([f"- {guild.name} (ID: {guild.id})" for guild in self.bot.guilds])
+        embed = discord.Embed(
+            title="Servers the Bot is In",
+            description=server_list,
+            color=generate_random_color()
+        )
+        await ctx.send(embed=embed)
+
+    @commands.command(name="connectionstatus")
+    async def connection_status(self, ctx):
+        await send_log(f"'{ctx.prefix}connectionstatus' command executed by {ctx.author}", "info")
+        latency = round(self.bot.latency * 1000) # Latency in ms
+        status_message = f"Connection status: **{latency}ms** latency."
+        if latency < 100:
+            status_message += " Connection is excellent."
+        elif latency < 250:
+            status_message += " Connection is good."
+        elif latency < 500:
+            status_message += " Connection is acceptable."
+        else:
+            status_message += " Connection is poor. Check bot hosting or network."
+        await ctx.send(status_message)
+
+    @commands.command(name="stop")
+    async def stop_bot(self, ctx):
+        await send_log(f"'{ctx.prefix}stop' command executed by {ctx.author}", "info")
+        await ctx.send("Stopping bot operations...")
+        self.spamming = False # Stop any ongoing spam commands
+        # You might want to clear listeners here if they are added dynamically
+        # For commands like kickvcall, movevcall, we added specific listener names to remove them.
+        # Iterate through all listeners and remove ones related to spam.
+        listeners_to_remove = [
+            'on_voice_state_update_kick',
+            'on_voice_state_update_move',
+            # Add other dynamic listener names here
+        ]
+        for listener_name in listeners_to_remove:
+            if hasattr(self.bot, listener_name):
+                self.bot.remove_listener(getattr(self.bot, listener_name))
+                await send_log(f"Removed listener: {listener_name}", "info")
+
+        await ctx.send("Bot operations stopped. Type `.quit` to shut down completely.")
+
+    @commands.command(name="quit")
+    async def quit_bot(self, ctx):
+        await send_log(f"'{ctx.prefix}quit' command executed by {ctx.author}", "info")
+        await ctx.send("Shutting down the bot...")
+        await self.bot.close() # This will close the bot connection
+
+# Helper function to add the cog to the bot
+async def setup(bot):
+    await bot.add_cog(AdminCommands(bot))
+    await send_log("AdminCommands cog loaded successfully.")
+
+4.
+bot.py
+
+This is the main file that initializes and runs your bot.
+
+# bot.py
+import discord
+from discord.ext import commands
+import os
+import asyncio
+import sys
+
+# Import configurations and utils
+from config import DISCORD_BOT_TOKEN, BOT_PREFIX
+from utils import send_log
+
+# Define bot intents
+# You need to enable these intents in your Discord Developer Portal application
+intents = discord.Intents.default()
+intents.members = True  # Required for member-related events and actions like kick/ban/timeout
+intents.message_content = True # Required to read message content for commands
+intents.guilds = True
+intents.voice_states = True # Required for voice channel events
+
+# Initialize bot with prefix and intents
+bot = commands.Bot(command_prefix=BOT_PREFIX, intents=intents)
+
+# Event: Bot is ready
+@bot.event
+async def on_ready():
+    await send_log(f"Logged in as {bot.user.name} (ID: {bot.user.id})")
+    await send_log(f"Bot prefix is: {BOT_PREFIX}")
+    await send_log("------")
+    await send_log("Bot is ready and online!")
+    await send_log("------")
+    # Set bot status
+    await bot.change_presence(activity=discord.Game(name=f"with commands | {BOT_PREFIX}help"))
+
+# Event: Error handling for commands
+@bot.event
+async def on_command_error(ctx, error):
+    if isinstance(error, commands.CommandNotFound):
+        await send_log(f"Command not found: {ctx.message.content}", "warning")
+        # Optionally send a message to the user
+        # await ctx.send("That command doesn't exist.")
+    elif isinstance(error, commands.MissingRequiredArgument):
+        await send_log(f"Missing required argument for command {ctx.command}: {error}", "warning")
+        await ctx.send(f"You are missing a required argument: `{error.param.name}`. Please check `{BOT_PREFIX}help {ctx.command}` for usage.")
+    elif isinstance(error, commands.BadArgument):
+        await send_log(f"Bad argument for command {ctx.command}: {error}", "warning")
+        await ctx.send(f"Invalid argument provided. Please check `{BOT_PREFIX}help {ctx.command}` for correct usage.")
+    elif isinstance(error, commands.CheckFailure):
+        await send_log(f"Command check failed for {ctx.command}: {error}", "warning")
+        await ctx.send("You don't have the necessary permissions to run this command.")
+    elif isinstance(error, commands.CommandInvokeError):
+        # Log the original exception within CommandInvokeError
+        original_error = error.original
+        await send_log(f"Error invoking command {ctx.command}: {original_error}", "error")
+        # You might want to inform the user about the error if it's not a permission issue
+        # await ctx.send(f"An error occurred while executing the command: {original_error}")
+    else:
+        # Log any other unhandled errors
+        await send_log(f"An unhandled command error occurred: {error}", "error")
+        # await ctx.send("An unexpected error occurred.")
+
+async def load_extensions():
+    # Load commands from the commands folder
+    try:
+        await bot.load_extension('commands.admin')
+        await send_log("AdminCommands extension loaded.")
+    except Exception as e:
+        await send_log(f"Failed to load AdminCommands extension: {e}", "error")
+
+async def main():
+    async with bot:
+        await load_extensions()
+        # Use environment variable for token if available, otherwise fall back to config file
+        token = os.environ.get("DISCORD_BOT_TOKEN", DISCORD_BOT_TOKEN)
+        if token == "YOUR_DISCORD_BOT_TOKEN_HERE" or not token:
+            await send_log("ERROR: Bot token not found. Please set DISCORD_BOT_TOKEN environment variable or update config.py.", "error")
+            sys.exit(1)
+        await bot.start(token)
+
+if __name__ == "__main__":
+    try:
+        asyncio.run(main())
+    except KeyboardInterrupt:
+        print("Bot stopped manually.")
